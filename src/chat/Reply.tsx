@@ -181,6 +181,15 @@ export function Reply({ text }: Readonly<{ text: string }>) {
   return (
     <View style={local.reply}>
       {replyBlocks(text).map(block => {
+        if (block.code && /^name: [^\n]+\ndescription: /.test(block.text)) {
+          return (
+            <View key={block.id} style={local.codeBlock}>
+              <Text selectable style={styles.body}>
+                {block.text}
+              </Text>
+            </View>
+          );
+        }
         if (block.code) {
           return (
             <ScrollView

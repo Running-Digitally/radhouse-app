@@ -14,6 +14,27 @@ import { LiveTurn, isWorking, turnStatus } from './transcript';
 import { Selection, selectionLabel } from './inference';
 import type { Preview } from './stream';
 import { Reply } from './Reply';
+import { skillDraft, type Skill } from './skillProtocol';
+
+function ReviewSkill({
+  text,
+  open,
+  disabled,
+}: Readonly<{
+  text: string;
+  open: (draft: Skill) => void;
+  disabled: boolean;
+}>) {
+  const draft = React.useMemo(() => skillDraft(text), [text]);
+  if (!draft) return null;
+  return (
+    <Action
+      title="Review skill"
+      disabled={disabled}
+      onPress={() => open(draft)}
+    />
+  );
+}
 
 export function Conversation({
   agent,
@@ -33,6 +54,7 @@ export function Conversation({
   returnToCurrent,
   selection,
   openModels,
+  openSkills,
   modelsAvailable,
   selectionValid,
   browserHandoff,
@@ -56,6 +78,7 @@ export function Conversation({
   returnToCurrent: () => void;
   selection: Selection | null;
   openModels: () => void;
+  openSkills?: (draft?: Skill) => void;
   modelsAvailable: boolean;
   selectionValid: boolean;
   browserHandoff?: React.ReactNode;
@@ -69,6 +92,13 @@ export function Conversation({
     [query, setQuery] = useState('');
   const [actionNotice, setActionNotice] = useState('');
   const working = turns.find(isWorking);
+  // Keep the server's command intact while the owner edits the task.
+  const skill =
+    openSkills && !pending
+      ? /^\/skill ([a-z0-9][a-z0-9-]{0,63}) /.exec(text)
+      : null;
+  const prefix = skill?.[0] ?? '';
+  const message = text.slice(prefix.length);
   let composerHint = 'Draft kept while you move around the app.';
   if (working) {
     composerHint = 'Your next message will wait for this reply.';
@@ -259,6 +289,13 @@ export function Conversation({
                     : 'No answer was returned. Your message is saved.'}
                 </Text>
               )}
+              {openSkills && turn.status === 'completed' && !!turn.output && (
+                <ReviewSkill
+                  text={turn.output}
+                  open={openSkills}
+                  disabled={busy || Boolean(pending)}
+                />
+              )}
               {turn.output && (
                 <View style={local.actions}>
                   <Action
@@ -323,17 +360,48 @@ export function Conversation({
             {actionNotice}
           </Text>
         ) : null}
-        {modelsAvailable && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Choose model and thinking"
-            accessibilityValue={{ text: selectionLabel(selection) }}
-            disabled={Boolean(pending) || busy}
-            onPress={openModels}
-            style={local.model}
-          >
-            <Text style={styles.small}>{selectionLabel(selection)} ▾</Text>
-          </Pressable>
+        {(modelsAvailable || openSkills) && (
+          <View style={styles.spread}>
+            {modelsAvailable && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Choose model and thinking"
+                accessibilityValue={{ text: selectionLabel(selection) }}
+                disabled={Boolean(pending) || busy}
+                onPress={openModels}
+                style={[local.model, styles.grow]}
+              >
+                <Text style={styles.small}>{selectionLabel(selection)} ▾</Text>
+              </Pressable>
+            )}
+            {openSkills && (
+              <Pressable
+                accessibilityRole="button"
+                disabled={Boolean(pending) || busy}
+                accessibilityState={{ disabled: Boolean(pending) || busy }}
+                style={local.skills}
+                onPress={() => openSkills()}
+              >
+                <Text style={local.skillsText}>Skills</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+        {skill && (
+          <View style={local.attached}>
+            <Text style={[local.skillsText, styles.grow]} numberOfLines={2}>
+              Skill · {skill[1]}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Remove skill"
+              disabled={busy}
+              style={local.remove}
+              onPress={() => setText(message)}
+            >
+              <Text style={local.skillsText}>Remove</Text>
+            </Pressable>
+          </View>
         )}
         {!selectionValid && (
           <Text accessibilityRole="alert" style={styles.small}>
@@ -342,20 +410,24 @@ export function Conversation({
         )}
         <TextInput
           accessibilityLabel="Message Radhouse"
-          value={pending?.text ?? text}
+          value={pending?.text ?? message}
           editable={!pending}
-          onChangeText={setText}
+          onChangeText={value => setText(prefix + value)}
           multiline
-          maxLength={16000}
+          maxLength={16000 - prefix.length}
           style={[styles.input, local.input]}
-          placeholder="What’s on your mind?"
+          placeholder={
+            skill ? 'What should this skill help with?' : 'What’s on your mind?'
+          }
         />
         <View style={local.footer}>
           <Text style={[styles.small, styles.grow]}>{composerHint}</Text>
           <Action
             title={pending ? 'Retry same message' : 'Send message'}
             disabled={
-              busy || !(pending || text.trim()) || (!pending && !selectionValid)
+              busy ||
+              !(pending || message.trim()) ||
+              (!pending && !selectionValid)
             }
             onPress={send}
           />
@@ -365,6 +437,13 @@ export function Conversation({
   );
 }
 const local = StyleSheet.create({
+  attached: {
+    ...styles.row,
+    backgroundColor: colors.soft,
+    paddingLeft: 14,
+    borderRadius: 14,
+  },
+  remove: { minHeight: 44, paddingHorizontal: 14, justifyContent: 'center' },
   streaming: { gap: 6 },
   activity: { fontSize: 13, fontWeight: '600', color: colors.ink },
   toolbar: {
@@ -402,6 +481,14 @@ const local = StyleSheet.create({
     backgroundColor: colors.paper,
   },
   input: { maxHeight: 140, textAlignVertical: 'top', minHeight: 52 },
+  skills: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    backgroundColor: colors.soft,
+    borderRadius: 14,
+  },
+  skillsText: { fontSize: 15, color: colors.ink, fontWeight: '600' },
   model: { minHeight: 44, justifyContent: 'center' },
   footer: { flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

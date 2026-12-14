@@ -30,6 +30,8 @@ import { Commitments } from '../components/Commitments';
 import { colors, styles } from '../theme';
 import { useLiveReply } from '../chat/useLiveReply';
 import { Conversation } from '../chat/Conversation';
+import { Skills } from '../chat/Skills';
+import type { SkillPanel } from '../chat/skillProtocol';
 import { ModelPicker } from '../chat/ModelPicker';
 import {
   Catalog,
@@ -90,6 +92,8 @@ function failure(error: unknown): string {
         return 'Finish Radhouse setup in your web browser, then try again.';
       case 'origin':
         return 'This address is not allowed for sign-in. Check the origin configured on your Radhouse server.';
+      case 'skill':
+        return 'This skill is unavailable. Choose a saved skill or remove this one from your draft.';
       case 'excerpt':
         return 'The terminal excerpt was rejected. Your draft is restored. Remove the excerpt or reconnect to Terminal.';
       case 'expired':
@@ -208,6 +212,7 @@ export function Connected({
   const refreshVersion = useRef(0);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [skillPanel, setSkillPanel] = useState<SkillPanel>();
   const [modelsOpen, setModelsOpen] = useState(false);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelError, setModelError] = useState('');
@@ -261,6 +266,7 @@ export function Connected({
     setSelection(null);
     setCatalog(null);
     setModelsOpen(false);
+    setSkillPanel(undefined);
     setModelsLoading(false);
     setOlderBefore(null);
     historyInitialized.current = false;
@@ -576,6 +582,15 @@ export function Connected({
       throw new SessionError('expired');
     }
     if (activeRef.current) {
+      const skills =
+        (result.features as SessionInfo['features'] | undefined)?.skills ===
+        true;
+      if (!skills) setSkillPanel(undefined);
+      setInfo(previous =>
+        previous && Boolean(previous.features.skills) !== skills
+          ? { ...previous, features: { ...previous.features, skills } }
+          : previous,
+      );
       setVerified(true);
     }
     if (destination === 'Chat' || destination === 'Library') {
@@ -616,6 +631,7 @@ export function Connected({
     setSelection(null);
     setCatalog(null);
     setModelsOpen(false);
+    setSkillPanel(undefined);
     setOlderBefore(null);
     historyInitialized.current = false;
     latestWindow.current = [];
@@ -1036,6 +1052,18 @@ export function Connected({
               setTurns([]);
             }}
             selection={selection}
+            openSkills={
+              info?.features.skills
+                ? draft => {
+                    Keyboard.dismiss();
+                    setSkillPanel(
+                      draft
+                        ? { page: 'edit', review: true, draft }
+                        : { page: 'list' },
+                    );
+                  }
+                : undefined
+            }
             openModels={() => {
               Keyboard.dismiss();
               setModelsOpen(true);
@@ -1054,6 +1082,20 @@ export function Connected({
               />
             }
           />
+          {skillPanel &&
+            info?.features.skills &&
+            destination === 'Chat' &&
+            !pending && (
+              <Skills
+                client={client}
+                username={info.username}
+                panel={skillPanel}
+                change={setSkillPanel}
+                expired={expireSession}
+                text={text}
+                apply={setText}
+              />
+            )}
           <ModelPicker
             visible={modelsOpen}
             close={() => setModelsOpen(false)}

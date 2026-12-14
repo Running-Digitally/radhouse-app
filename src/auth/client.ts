@@ -7,6 +7,13 @@ import {
 import type { Server } from './server';
 import { verifyServer } from './verify';
 import nacl from 'tweetnacl';
+import {
+  prepareSkill,
+  readSkills,
+  skillErrors,
+  SkillError,
+  type Skill,
+} from '../chat/skillProtocol';
 import type { Selection } from '../chat/inference';
 import { decodeBase64, encodeBase64 } from 'tweetnacl-util';
 import { decryptTransfer, object, tokenExpiry } from './transfer';
@@ -41,26 +48,19 @@ const readablePaths = new Set([
   '/chat/library',
   '/chat/agent-profile',
 ]);
-function admissionRejected(
-  result: HTTPResult,
-  codes: Record<string, number>,
-): boolean {
+function errorCode(result: HTTPResult): string | undefined {
   if (
-    !result.contentType.toLowerCase().startsWith('application/json') ||
+    result.status < 400 ||
+    !/^application\/json(?:;|$)/i.test(result.contentType) ||
     result.body.length > 4096
-  ) {
-    return false;
-  }
+  )
+    return;
   try {
-    const code = object(JSON.parse(result.body)).error;
-    return (
-      typeof code === 'string' &&
-      Object.hasOwn(codes, code) &&
-      codes[code] === result.status
-    );
+    const value = object(JSON.parse(result.body)).error;
+    return typeof value === 'string' ? value : undefined;
   } catch {
     // An unreadable response cannot establish whether admission happened.
-    return false;
+    return;
   }
 }
 function checkHTTPStatus(
@@ -72,6 +72,27 @@ function checkHTTPStatus(
   if (result.status >= 300 && result.status < 400) {
     throw new SessionError('expired');
   }
+  const code = errorCode(result);
+  if (
+    path === '/connections/skills' &&
+    method === 'POST' &&
+    code &&
+    Object.hasOwn(skillErrors, code)
+  ) {
+    const needsPermission =
+      code === 'reauthentication_required' || code === 'managed_by_host';
+    if (
+      result.status === (needsPermission ? 403 : 409) ||
+      (code === 'invalid_skill' && result.status === 422)
+    )
+      throw new SkillError(code as keyof typeof skillErrors);
+  }
+  if (
+    path === '/auth/reauthenticate' &&
+    result.status === 401 &&
+    code === 'invalid_credentials'
+  )
+    throw new SessionError('credentials');
   if (result.status === 401 || result.status === 403) {
     if (
       path === '/auth/login' &&
@@ -82,10 +103,12 @@ function checkHTTPStatus(
     }
     throw new SessionError(path === '/auth/login' ? 'credentials' : 'expired');
   }
-  if (path === '/chat/messages' && method === 'POST') {
-    if (withExcerpt && admissionRejected(result, terminalRejections))
+  if (path === '/chat/messages' && method === 'POST' && code) {
+    if (code === 'skill_unavailable' && result.status === 409)
+      throw new SessionError('skill', true);
+    if (withExcerpt && terminalRejections[code] === result.status)
       throw new SessionError('excerpt', true);
-    if (admissionRejected(result, inferenceRejections))
+    if (inferenceRejections[code] === result.status)
       throw new SessionError('conflict', true);
   }
   if (result.status === 409) {
@@ -466,6 +489,46 @@ export class SessionClient {
       throw new SessionError('expired');
     }
     return (await this.json(path, this.credentials)).data;
+  }
+  async skills() {
+    if (!this.credentials.local) throw new SessionError('expired');
+    return readSkills(
+      (await this.json('/connections/skills', this.credentials)).data,
+    );
+  }
+  async confirmSkillOwner(username: string, password: string, code: string) {
+    if (!this.credentials.local || !this.csrf)
+      throw new SessionError('expired');
+    if (!password || password.length > 1024 || !/^([0-9]{6})?$/.test(code))
+      throw new SessionError('credentials');
+    const { data } = await this.json(
+      '/auth/reauthenticate',
+      this.credentials,
+      'POST',
+      { password, totp_code: code },
+    );
+    if (
+      data.username !== username ||
+      data.csrf_token !== this.csrf ||
+      object(data.features).skills !== true ||
+      typeof data.assurance_until !== 'string' ||
+      !Number.isFinite(Date.parse(data.assurance_until))
+    )
+      throw new SessionError('expired');
+  }
+  async saveSkill(draft: Skill) {
+    if (!this.credentials.local || !this.csrf)
+      throw new SessionError('expired');
+    const skill = prepareSkill(draft);
+    const { data } = await this.json(
+      '/connections/skills',
+      this.credentials,
+      'POST',
+      skill,
+    );
+    if (data.state !== 'installed' || data.name !== skill.name)
+      throw new SkillError('skill_unverified');
+    return skill.name;
   }
   async terminal(operation: Operation, fields: object = {}) {
     if (!this.credentials.local || !this.csrf)

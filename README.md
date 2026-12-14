@@ -50,6 +50,16 @@ may remain active until revoked or expired.
   see your agent's progress and read the reply as it arrives. If the
   connection drops, Chat checks for the saved reply automatically. You
   can leave Chat without stopping the agent.
+- **Skills** appear beside the model picker when your workspace permits
+  skill creation. Ask for a reusable skill and choose **Review skill** on
+  the finished answer, or open **Skills → New skill** to write one.
+  Review the instructions and choose **Save skill**. Confirm your Radhouse
+  identity if asked. Wait for **Skill saved** before using it. Skills are
+  single Markdown documents up to 24 KB, shared with the web workspace.
+  Choose **Use in chat** or pick a saved skill from **Skills**. Add your
+  task and press **Send message**. The app sends the same `/skill name`
+  command as web Chat. You can remove it without losing your draft.
+  Instructions go to the selected model and grant no extra tools.
 - **Local models** appear when your Radhouse server supports them and you
   have connected a provider in the web workspace. In Chat, open the model
   control above the message field and choose **Refresh models**. Inference

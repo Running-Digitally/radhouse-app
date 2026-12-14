@@ -10,6 +10,7 @@ export class SessionError extends Error {
       | 'origin'
       | 'storage'
       | 'excerpt'
+      | 'skill'
       | 'expired'
       | 'cancelled'
       | 'unavailable'

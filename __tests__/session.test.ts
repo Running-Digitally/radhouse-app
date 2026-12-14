@@ -624,3 +624,115 @@ test('stream subscription is authenticated and fenced on replacement and logout'
   expect(events.bytes.mock.calls).toEqual([['first']]);
   expect(events.end.mock.calls).toEqual([[200]]);
 });
+
+describe('owner-reviewed workspace skills', () => {
+  const skill = {
+    name: 'trip-brief',
+    description: 'Choose a cabin',
+    instructions: 'Compare fees.',
+  };
+  test('same workspace, session and CSRF for confirmation and creation, no credentials in the skill', async () => {
+    const { io, client, login } = fixture();
+    await expect(client.skills()).rejects.toMatchObject({ kind: 'expired' });
+    await login();
+    io.request.mockResolvedValueOnce(
+      response({
+        ...info,
+        features: { skills: true },
+        assurance_until: '2027-01-01T02:03:00.123456+00:00',
+      }),
+    );
+    await client.confirmSkillOwner(
+      info.username,
+      'synthetic-owner-password',
+      '123456',
+    );
+    expect(io.request).toHaveBeenLastCalledWith(
+      ORIGIN + '/auth/reauthenticate',
+      'POST',
+      access,
+      local,
+      csrf,
+      JSON.stringify({
+        password: 'synthetic-owner-password',
+        totp_code: '123456',
+      }),
+    );
+    io.request.mockResolvedValueOnce(
+      response({ state: 'installed', name: skill.name }),
+    );
+    await expect(client.saveSkill(skill)).resolves.toBe(skill.name);
+    expect(io.request).toHaveBeenLastCalledWith(
+      ORIGIN + '/connections/skills',
+      'POST',
+      access,
+      local,
+      csrf,
+      JSON.stringify(skill),
+    );
+    io.request.mockResolvedValueOnce(response({ skills: [skill] }));
+    await expect(client.skills()).resolves.toEqual([
+      { name: skill.name, description: skill.description },
+    ]);
+    expect(io.request).toHaveBeenLastCalledWith(
+      ORIGIN + '/connections/skills',
+      'GET',
+      access,
+      local,
+      csrf,
+      '',
+    );
+    expect(JSON.stringify(io.save.mock.calls)).not.toContain(
+      'synthetic-owner-password',
+    );
+    await client.logout();
+    await expect(client.saveSkill(skill)).rejects.toMatchObject({
+      kind: 'expired',
+    });
+    await expect(
+      client.confirmSkillOwner('owner', 'pass', ''),
+    ).rejects.toMatchObject({ kind: 'expired' });
+  });
+  test('only an exact receipt confirms installation and an assurance challenge preserves the session', async () => {
+    const { io, client, login } = fixture();
+    await login();
+    for (const body of [
+      { state: 'installed', name: 'another' },
+      { name: skill.name, state: 'pending' },
+      {},
+    ]) {
+      io.request.mockResolvedValueOnce(response(body));
+      await expect(client.saveSkill(skill)).rejects.toMatchObject({
+        reason: 'skill_unverified',
+      });
+    }
+    io.request.mockResolvedValueOnce(
+      response({ error: 'reauthentication_required' }, 403),
+    );
+    await expect(client.saveSkill(skill)).rejects.toMatchObject({
+      reason: 'reauthentication_required',
+    });
+    io.request.mockResolvedValueOnce(
+      response({ error: 'invalid_credentials' }, 401),
+    );
+    await expect(
+      client.confirmSkillOwner('owner', 'wrong', '123456'),
+    ).rejects.toMatchObject({ kind: 'credentials' });
+    io.request.mockResolvedValueOnce(
+      response({ ...info, username: 'another' }),
+    );
+    await expect(
+      client.confirmSkillOwner('owner', 'pass', ''),
+    ).rejects.toMatchObject({ kind: 'expired' });
+    io.request.mockResolvedValueOnce(
+      response({ error: 'authentication_required' }, 401),
+    );
+    await expect(client.skills()).rejects.toMatchObject({ kind: 'expired' });
+    io.request.mockResolvedValueOnce(
+      response({ error: 'skill_unavailable' }, 409),
+    );
+    await expect(
+      client.send(await client.newRequestId(), '/skill trip-brief request'),
+    ).rejects.toMatchObject({ kind: 'skill', admissionRejected: true });
+  });
+});

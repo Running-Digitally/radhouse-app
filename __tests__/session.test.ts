@@ -534,3 +534,56 @@ test('agent notification opt-in requires backend support before registration', a
     }),
   );
 });
+
+test('terminal requests pin the server, CSRF credential and native tab, scrubbing precedes send', async () => {
+  const f = fixture();
+  await expect(f.client.terminal('status')).rejects.toThrow('expired');
+  await f.login();
+  await expect(f.client.terminal('../auth' as never)).rejects.toThrow(
+    'invalid',
+  );
+  await f.client.terminal('output', { tab_id: 'spoof', cursor: 4 });
+  expect(f.io.request).toHaveBeenLastCalledWith(
+    ORIGIN + '/chat/terminal/output',
+    'POST',
+    access,
+    local,
+    csrf,
+    JSON.stringify({ tab_id: workspaceTab, cursor: 4 }),
+  );
+  const id = await f.client.newRequestId();
+  const context = {
+    kind: 'terminal_excerpt',
+    label: 'Agent VM terminal',
+    captured_at: new Date().toISOString(),
+    source: 'selection',
+    truncated: false,
+    text: 'reviewed',
+    terminal_id: id,
+    generation: workspaceTab,
+  } as const;
+  await f.client.send(id, 'explain', null, context);
+  const sent = f.io.request.mock.calls.at(-1) as unknown as string[];
+  f.io.request.mockResolvedValueOnce(
+    response({ error: 'terminal_unavailable' }, 503),
+  );
+  await expect(
+    f.client.send(id, 'explain', null, context),
+  ).rejects.toMatchObject({ kind: 'excerpt', admissionRejected: true });
+  expect(sent.slice(0, 5)).toEqual([
+    ORIGIN + '/chat/messages',
+    'POST',
+    access,
+    local,
+    csrf,
+  ]);
+  expect(JSON.parse(sent[5])).toEqual({
+    request_id: id,
+    text: 'explain',
+    attachments: [],
+    terminal_context: context,
+  });
+  await expect(
+    f.client.send(id, 'explain', null, { ...context, text: 'x'.repeat(8193) }),
+  ).rejects.toThrow('invalid');
+});

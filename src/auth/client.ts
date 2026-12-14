@@ -1,3 +1,9 @@
+import {
+  operations,
+  excerpt,
+  type Operation,
+  type Excerpt,
+} from '../terminal/protocol';
 import type { Server } from './server';
 import { verifyServer } from './verify';
 import nacl from 'tweetnacl';
@@ -20,6 +26,11 @@ const inferenceRejections: Record<string, number> = {
   inference_model_unavailable: 409,
   inference_thinking_unavailable: 409,
 };
+const terminalRejections: Record<string, number> = {
+  terminal_invalid_context: 422,
+  terminal_unavailable: 503,
+  terminal_binding_unavailable: 409,
+};
 const readablePaths = new Set([
   '/auth/session',
   '/chat/history',
@@ -29,7 +40,10 @@ const readablePaths = new Set([
   '/chat/library',
   '/chat/agent-profile',
 ]);
-function inferenceAdmissionRejected(result: HTTPResult): boolean {
+function admissionRejected(
+  result: HTTPResult,
+  codes: Record<string, number>,
+): boolean {
   if (
     !result.contentType.toLowerCase().startsWith('application/json') ||
     result.body.length > 4096
@@ -40,15 +54,20 @@ function inferenceAdmissionRejected(result: HTTPResult): boolean {
     const code = object(JSON.parse(result.body)).error;
     return (
       typeof code === 'string' &&
-      Object.hasOwn(inferenceRejections, code) &&
-      inferenceRejections[code] === result.status
+      Object.hasOwn(codes, code) &&
+      codes[code] === result.status
     );
   } catch {
     // An unreadable response cannot establish whether admission happened.
     return false;
   }
 }
-function checkHTTPStatus(result: HTTPResult, path: string, method: string) {
+function checkHTTPStatus(
+  result: HTTPResult,
+  path: string,
+  method: string,
+  withExcerpt: boolean,
+) {
   if (result.status >= 300 && result.status < 400) {
     throw new SessionError('expired');
   }
@@ -62,12 +81,11 @@ function checkHTTPStatus(result: HTTPResult, path: string, method: string) {
     }
     throw new SessionError(path === '/auth/login' ? 'credentials' : 'expired');
   }
-  if (
-    path === '/chat/messages' &&
-    method === 'POST' &&
-    inferenceAdmissionRejected(result)
-  ) {
-    throw new SessionError('conflict', true);
+  if (path === '/chat/messages' && method === 'POST') {
+    if (withExcerpt && admissionRejected(result, terminalRejections))
+      throw new SessionError('excerpt', true);
+    if (admissionRejected(result, inferenceRejections))
+      throw new SessionError('conflict', true);
   }
   if (result.status === 409) {
     throw new SessionError('conflict');
@@ -185,7 +203,12 @@ export class SessionClient {
       throw new SessionError('unavailable');
     }
     this.current(epoch);
-    checkHTTPStatus(result, path, method);
+    checkHTTPStatus(
+      result,
+      path,
+      method,
+      Boolean(body && Object.hasOwn(body, 'terminal_context')),
+    );
     if (
       !result.contentType.toLowerCase().startsWith('application/json') ||
       result.body.length > 4194304
@@ -414,10 +437,22 @@ export class SessionClient {
     }
     return (await this.json(path, this.credentials)).data;
   }
+  async terminal(operation: Operation, fields: object = {}) {
+    if (!this.credentials.local || !this.csrf)
+      throw new SessionError('expired');
+    if (!operations.includes(operation)) throw new SessionError('invalid');
+    return (
+      await this.json('/chat/terminal/' + operation, this.credentials, 'POST', {
+        ...fields,
+        tab_id: this.workspaceTab,
+      })
+    ).data;
+  }
   async send(
     requestId: string,
     text: string,
     inference: Selection | null = null,
+    context?: Excerpt,
   ): Promise<Record<string, unknown>> {
     if (!this.credentials.local || !this.csrf) {
       throw new SessionError('expired');
@@ -437,6 +472,7 @@ export class SessionClient {
         text,
         attachments: [],
         ...(inference ? { inference } : {}),
+        ...(context ? { terminal_context: excerpt(context) } : {}),
       })
     ).data;
   }

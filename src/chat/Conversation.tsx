@@ -34,6 +34,8 @@ export function Conversation({
   modelsAvailable,
   selectionValid,
   browserHandoff,
+  terminalExcerpt,
+  removeExcerpt,
 }: Readonly<{
   agent: string;
   host: string;
@@ -54,6 +56,8 @@ export function Conversation({
   modelsAvailable: boolean;
   selectionValid: boolean;
   browserHandoff?: React.ReactNode;
+  terminalExcerpt?: { text: string };
+  removeExcerpt?: () => void;
 }>) {
   const history = useRef<ScrollView>(null),
     following = useRef(true);
@@ -277,6 +281,24 @@ export function Conversation({
       )}
       <View testID="conversation-composer" style={local.composer}>
         {browserHandoff}
+        {terminalExcerpt && (
+          <View style={styles.row}>
+            <View style={styles.grow}>
+              <Text style={styles.body}>Terminal excerpt</Text>
+              <Text numberOfLines={2} style={styles.small}>
+                {terminalExcerpt.text}
+              </Text>
+            </View>
+            {!pending && removeExcerpt && (
+              <Action
+                title="Remove excerpt"
+                secondary
+                disabled={busy}
+                onPress={removeExcerpt}
+              />
+            )}
+          </View>
+        )}
         {actionNotice ? (
           <Text accessibilityLiveRegion="polite" style={styles.small}>
             {actionNotice}

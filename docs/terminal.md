@@ -1,24 +1,30 @@
-# A terminal that works alongside Chat
+# Terminal on your phone
 
-**Proposal.** Give Terminal its own mobile screen using
-[xterm.js](https://github.com/xtermjs/xterm.js) with its fit addon.
-Keep the shell, permissions and lifetime under Radhouse's control.
-Opening the app should never start a shell.
+Open the **Terminal** tab to check whether your Radhouse workspace already
+has a shell for this session. Choose **Open terminal** to start one.
+Commands run on the agent’s virtual machine with the permissions granted by
+your server. The server must advertise the terminal feature and authorize
+your account. The app preview only displays sample data.
 
-Consider someone comparing cabin prices with their agent. They check a file
-in Terminal, select the two rows that matter, inspect the excerpt and ask
-about the difference in Chat. When they return to Terminal, they should
-see the same session or a clear explanation of why it ended.
+## Working with Chat
 
-## Where the app is today
+1. Tap **Keyboard** or the terminal itself to type. Use Esc, Tab, the
+   arrows and one-shot Ctrl above the keyboard. Pasting opens a review
+   first. Line breaks and control characters can run commands immediately.
+2. Select text or leave the selection empty for recent output. Choose
+   **Share with chat**. The connected Radhouse server checks the excerpt for
+   sensitive values. Inspect the result yourself since automatic masking
+   can miss private details.
+3. Choose **Add to draft**. The excerpt is visible in Chat. Remove it or
+   write a question and tap **Send message**. An explicit retry keeps the
+   same request ID, message, model choice and excerpt.
+4. Return to Terminal to resume the same server session if it is still
+   available. Choose **Close** and confirm to end the shell. Session
+   lifetime and retained output depend on your server.
 
-[Connected](../src/screens/Connected.tsx) checks the terminal feature and
-mounts [LiveViewer](../src/components/LiveViewer.tsx) for the web route.
-The web workspace already has a real terminal. Navigating away can unmount
-its viewer. The web tab and native workspace have separate identifiers,
-and the [native chat client](../src/auth/client.ts) does not include
-`terminal_context` in a send. The [preview](../src/screens/Terminal.tsx)
-only shows sample data.
+If an input acknowledgement is lost, the app pauses typing. Check the
+output before you reconnect. Unconfirmed input will never be replayed by
+the app. A server, account or app restart can require a fresh shell.
 
 ## Choosing the renderer
 
@@ -29,49 +35,39 @@ only shows sample data.
 | [Termux terminal view](https://github.com/termux/termux-app/tree/master/terminal-view) | Android-native option with its own emulator and view integration. It would leave us maintaining two input and rendering paths. |
 | [libghostty](https://github.com/ghostty-org/ghostty#readme) | A portable terminal core. We would still own the mobile renderer, selection, accessibility, keyboard integration and bindings. |
 
-Start with the existing renderer. Revisit native alternatives if tests on
-real phones reveal problems with input composition or screen readers.
+## How the connection works
 
-## First implementation
+- [TerminalScreen](../src/terminal/TerminalScreen.tsx) displays a bundled
+  [local renderer](../src/terminal/renderer.ts) in a WebView. Its document
+  has no network access. It receives terminal bytes as data, never as
+  executable markup. The keyboard button focuses xterm inside a user
+  gesture so that iOS can show its software keyboard.
+- [TerminalSession](../src/terminal/session.ts) uses the authenticated
+  [native client](../src/auth/client.ts) for the existing
+  [Radhouse API](https://github.com/Running-Digitally/radhouse/blob/fe6ce48/src/radhouse/chat/owner_terminal.py).
+  It checks the terminal ID, generation and attachment epoch and requires
+  an exact sequence acknowledgement before the next write. Leaving the
+  screen stops polling and discards the local renderer. Returning checks
+  status and reads retained output for the same native workspace tab.
+- The [protocol](../src/terminal/protocol.ts) limits excerpts to 20 lines
+  and 8,192 UTF-8 bytes. The app asks the server to scrub the excerpt and
+  shows the response before attaching it. Text entered into the terminal
+  is never automatically sent to the agent.
+- The [vendor script](../scripts/vendor-terminal.mjs) accepts the local
+  path of a trusted Radhouse checkout. It verifies the assets against
+  that checkout’s manifest before updating the bundled files and licenses.
+  Review any changes to the committed checksums before publishing.
 
-1. **Give the keyboard room.** Show the workspace host, connection state
-   and a distinct **Close terminal** action. Put Esc, Tab, one-shot Ctrl
-   and arrows above the keyboard. Refit the grid after rotation, font
-   changes or keyboard movement. Preview multiline paste before sending.
-2. **Keep one session while switching screens.** Host a bundled, local
-   renderer with no network access, navigation, server cookies, clipboard
-   integration or native command execution. Follow the
-   [xterm.js security guidance](https://xtermjs.org/docs/guides/security/).
-   Limit bridge messages to validated input, output, dimensions and
-   explicit selection requests. Run authenticated requests through the
-   native session client using its existing workspace tab and CSRF handling.
-3. **Make interruption safe.** Use the existing
-   [owner terminal API](https://github.com/Running-Digitally/radhouse/blob/fe6ce48/src/radhouse/chat/owner_terminal.py).
-   Keep the terminal ID, generation, attachment epoch, output cursor and
-   input sequence together. Serialize writes. Wait for the matching
-   `written` acknowledgement. If delivery is uncertain, stop input, warn
-   the user and never replay those keystrokes. Suspend polling and hide
-   content in the background. Check status and identity before resuming.
-   Dispose of the renderer, pending work and scrollback on a server or
-   account change. Distinguish leaving the screen from ending the shell.
-4. **Share only what the owner reviews.** Follow the
-   [web client's excerpt rules](https://github.com/Running-Digitally/radhouse/blob/fe6ce48/src/radhouse/chat/static/owner-terminal.js).
-   Offer a selection or recent output, at most 20 lines and 8,192 UTF-8
-   bytes. Preserve wrapped lines, flag truncation, request server scrubbing
-   and preview the result. Allow removal from the native draft. Bind that
-   exact excerpt to one outgoing message and discard it on a session change.
+## Testing
 
-## Evidence and release checks
+Run `npm run quality` for automated coverage of session changes, malformed
+responses, acknowledgement loss, keyboard events, paste review and
+the chat handoff. The iOS simulator journey used the release configuration,
+a local HTTPS fixture and simulated shell responses. It verified typing,
+Return, the Up arrow, resizing, reviewed excerpts, Chat delivery,
+reattachment and close. The Android debug build was compiled for arm64.
 
-The [web browser test](https://github.com/Running-Digitally/radhouse/blob/fe6ce48/tests/owner-terminal-browser.mjs)
-passed using the real renderer and simulated requests, including Unicode,
-hide and reload, excerpt limits, missing input acknowledgements and close.
-An offline browser prototype also exercised arrow keys, resizing, excerpt
-review and removal. At 390 × 740 CSS pixels the grid was 44 × 32 cells.
-Reducing the viewport to 390 × 412 left 44 × 14. At 740 × 310 it fit 86 × 8.
-
-These checks cover browser behavior. Before release, exercise iOS and Android
-software and hardware keyboards, composing input, VoiceOver and TalkBack,
-large text, rotation, interrupted writes, expired sessions, server changes
-and cancellation of a draft. Test against a disposable, authorized workspace
-with the terminal feature both enabled and disabled.
+For device testing use a disposable workspace. Check input composition,
+hardware keyboards, screen readers, large text, rotation, backgrounding,
+dropped network connections and server changes. Only test with synthetic
+data that can safely appear in a conversation.

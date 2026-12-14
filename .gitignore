@@ -192,3 +192,6 @@ __pycache__/
 GoogleService-Info.plist
 google-services.json
 vendor/bundle/
+
+# Kotlin build sessions
+android/.kotlin/

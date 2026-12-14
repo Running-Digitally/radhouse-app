@@ -12,3 +12,10 @@
 
 These notices describe their respective components. Dependencies installed
 during a build carry their own licenses.
+
+## Terminal renderer
+
+The bundled renderer uses [xterm.js](https://github.com/xtermjs/xterm.js)
+6.0.0 and addon-fit 0.11.0, under their respective MIT licenses
+([xterm](LICENSES/LICENSE.xterm.txt), [fit](LICENSES/LICENSE.addon-fit.txt)).
+The [manifest](src/terminal/versions.json) records the upstream checksums.

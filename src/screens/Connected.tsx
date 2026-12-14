@@ -17,7 +17,9 @@ import {
 } from '../notifications/connection';
 import { object } from '../auth/transfer';
 import { TabBar } from '../components/TabBar';
-import { LiveViewer } from '../components/LiveViewer';
+import { TerminalScreen } from '../terminal/TerminalScreen';
+import type { Excerpt } from '../terminal/protocol';
+import type { Fence } from '../terminal/session';
 import {
   BrowserHandoff,
   BrowserHandoffHint,
@@ -87,6 +89,8 @@ function failure(error: unknown): string {
         return 'Finish Radhouse setup in your web browser, then try again.';
       case 'origin':
         return 'This address is not allowed for sign-in. Check the origin configured on your Radhouse server.';
+      case 'excerpt':
+        return 'The terminal excerpt was rejected. Your draft is restored. Remove the excerpt or reconnect to Terminal.';
       case 'expired':
         return 'Your sign-in expired. Reconnect to continue your conversation.';
       case 'connection':
@@ -122,36 +126,6 @@ function refreshPath(destination: Destination, request: string | null) {
     return '/chat/library';
   }
   return request ? '/chat/messages/' + request : '/chat/reply';
-}
-function WorkspaceViewer({
-  origin,
-  destination,
-  info,
-  active,
-}: Readonly<{
-  origin: string;
-  destination: Destination;
-  info: SessionInfo | null;
-  active: boolean;
-}>) {
-  if (destination !== 'Terminal') {
-    return null;
-  }
-  if (!info?.features.terminal) {
-    return (
-      <Text style={styles.subtitle}>
-        This feature is unavailable on your server.
-      </Text>
-    );
-  }
-  return (
-    <LiveViewer
-      origin={origin}
-      destination={destination}
-      authenticated
-      foreground={active}
-    />
-  );
 }
 
 export function Connected({
@@ -204,10 +178,13 @@ export function Connected({
   const [text, setText] = useState('');
   const [turns, setTurns] = useState<LiveTurn[]>([]);
   const [files, setFiles] = useState<LiveFile[]>([]);
+  const fence = useRef<Fence>({});
+  const [context, setContext] = useState<Excerpt>();
   const [pending, setPending] = useState<{
     id: string;
     text: string;
     inference: Selection | null;
+    context?: Excerpt;
   } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -270,6 +247,9 @@ export function Connected({
     setBusy(false);
     setVerified(false);
     setInfo(null);
+    fence.current = {};
+    setContext(undefined);
+    setDestination('Chat');
     setTurns([]);
     retainedTurns.current = [];
     setFiles([]);
@@ -606,6 +586,9 @@ export function Connected({
     pollingRef.current = false;
     setBusy(true);
     setInfo(null);
+    fence.current = {};
+    setContext(undefined);
+    setDestination('Chat');
     setTurns([]);
     retainedTurns.current = [];
     setFiles([]);
@@ -717,16 +700,25 @@ export function Connected({
       id: await client.newRequestId(),
       text: text.trim(),
       inference: selection ? { ...selection } : null,
+      context,
     };
     if (epoch !== generation.current) {
       return;
     }
     setPending(frozen);
+    setContext(undefined);
     setText('');
     // Every explicit retry uses the same request ID and frozen text. Never auto-resubmit.
     let receipt;
     try {
-      receipt = frozen.inference
+      receipt = frozen.context
+        ? await client.send(
+            frozen.id,
+            frozen.text,
+            frozen.inference,
+            frozen.context,
+          )
+        : frozen.inference
         ? await client.send(frozen.id, frozen.text, frozen.inference)
         : await client.send(frozen.id, frozen.text);
     } catch (sendError) {
@@ -737,6 +729,7 @@ export function Connected({
       ) {
         setPending(null);
         setText(frozen.text);
+        setContext(frozen.context);
       }
       throw sendError;
     }
@@ -917,12 +910,25 @@ export function Connected({
   return (
     <View style={styles.grow}>
       <View style={error || busy ? styles.page : undefined}>{notice}</View>
-      <WorkspaceViewer
-        origin={origin}
-        destination={destination}
-        info={info}
-        active={active}
-      />
+      {destination === 'Terminal' &&
+        (info?.features.terminal ? (
+          <TerminalScreen
+            client={client}
+            fence={fence.current}
+            keyboard={keyboardVisible}
+            expired={expireSession}
+            canAttach={!pending && !context}
+            attach={value => {
+              setContext(value);
+              setCommitmentsOpen(false);
+              setDestination('Chat');
+            }}
+          />
+        ) : (
+          <Text style={styles.subtitle}>
+            Terminal is unavailable on your server.
+          </Text>
+        ))}
       {verified &&
         info?.features.browser_streaming &&
         browserTab &&
@@ -1016,6 +1022,8 @@ export function Connected({
             }}
             modelsAvailable={Boolean(info?.features.inference)}
             selectionValid={selectionAvailable(catalog, selection)}
+            terminalExcerpt={pending?.context ?? context}
+            removeExcerpt={() => setContext(undefined)}
             browserHandoff={
               <BrowserHandoffHint
                 mode={browserHandoff}

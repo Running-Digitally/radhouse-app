@@ -13,7 +13,19 @@ import { Connected, readTurns } from '../src/screens/Connected';
 import { SessionClient } from '../src/auth/client';
 import { SessionError } from '../src/auth/types';
 import { NotificationConnection } from '../src/notifications/connection';
-jest.mock('react-native-webview', () => ({ WebView: 'WebView' }));
+const mockPost = jest.fn();
+jest.mock('react-native-webview', () => {
+  const ReactModule = require('react');
+  return {
+    WebView: ReactModule.forwardRef(function MockWebView(
+      props: object,
+      ref: unknown,
+    ) {
+      ReactModule.useImperativeHandle(ref, () => ({ postMessage: mockPost }));
+      return ReactModule.createElement('WebView', props);
+    }),
+  };
+});
 const info = {
   username: 'synthetic-owner',
   features: { browser_streaming: true, terminal: true },
@@ -31,6 +43,15 @@ async function fixture(
   const client = {
     server,
     workspaceTab,
+    terminal: jest.fn(async () => ({
+      state: 'closed',
+      terminal_id: null,
+      generation: null,
+      attach_epoch: 0,
+      last_sequence: 0,
+      next_cursor: 0,
+      last_outcome: 'none',
+    })),
     restore: jest.fn(async () => restore),
     accessLogin: jest.fn(async () => undefined),
     localLogin: jest.fn(async () => info),
@@ -157,11 +178,9 @@ test('complete two-layer sign-in, native reads, viewer selection and logout', as
   );
   await waitFor(() => expect(f.ui.queryByText('Connecting…')).toBeNull());
   fireEvent.press(f.ui.getByText('Terminal'));
-  await waitFor(() =>
-    expect(
-      f.ui.UNSAFE_getByType('WebView' as never).props.source.uri,
-    ).toContain('/terminal'),
-  );
+  await f.ui.findByText('Open terminal');
+  expect(f.client.terminal).toHaveBeenCalledWith('status', {});
+  expect(f.ui.UNSAFE_queryByType('WebView' as never)).toBeNull();
   await waitFor(() => expect(f.ui.queryByText('Connecting…')).toBeNull());
   fireEvent.press(f.ui.getByText('Settings'));
   fireEvent.press(f.ui.getByText('Sign out'));
@@ -429,4 +448,92 @@ test('sending from a notification returns to the current conversation', async ()
   );
   await waitFor(() => expect(f.ui.queryByText('Connecting…')).toBeNull());
   expect(f.client.read).toHaveBeenLastCalledWith('/chat/reply');
+});
+
+test('terminal uses a local renderer, reviews paste and binds only the scrubbed excerpt to retries', async () => {
+  const f = await fixture(info);
+  const live = {
+    state: 'open',
+    terminal_id: workspaceTab,
+    generation: turn.request_id,
+    attach_epoch: 1,
+    last_sequence: 0,
+    next_cursor: 0,
+    last_outcome: 'none',
+  };
+  (f.client.terminal as jest.Mock).mockImplementation(
+    async (op: string, data: object) => {
+      if (op === 'context-scrub')
+        return {
+          ...data,
+          text: 'masked price',
+          kind: 'terminal_excerpt',
+          label: 'Agent VM terminal',
+        };
+      if (op === 'output') return { ...live, truncated: false, data_b64: '' };
+      return live;
+    },
+  );
+  await f.ui.findByText('Synthetic reply');
+  const tap = (label: string) => fireEvent.press(f.ui.getByText(label));
+  tap('Terminal');
+  const web = await f.ui.findByTestId('terminal-renderer');
+  const message = async (data: object) => {
+    await act(async () => {
+      await web.props.onMessage({
+        nativeEvent: { data: JSON.stringify(data) },
+      });
+    });
+  };
+  expect(web.props.source.html).toContain("connect-src 'none'");
+  expect(web.props.source.html).not.toContain(server.origin);
+  expect(web.props.onShouldStartLoadWithRequest({ url: server.origin })).toBe(
+    false,
+  );
+  await message({ type: 'ready' });
+  expect(web.props.source.html).toContain('id="keyboard"');
+  tap('Ctrl');
+  expect(mockPost).toHaveBeenCalledWith(
+    JSON.stringify({ type: 'key', text: 'ctrl' }),
+  );
+  await message({ type: 'grid', cols: 48, rows: 16 });
+  await message({ type: 'paste', text: 'one\ntwo' });
+  expect(f.ui.getByText('Review paste')).toBeTruthy();
+  tap('Cancel');
+  expect(mockPost).not.toHaveBeenCalledWith(expect.stringContaining('one'));
+  await message({ type: 'paste', text: 'a b' });
+  tap('Paste into terminal');
+  expect(mockPost).toHaveBeenCalledWith(
+    JSON.stringify({ type: 'paste', text: 'a b' }),
+  );
+  const pick = {
+    type: 'selection',
+    source: 'recent',
+    text: 'secret',
+    truncated: false,
+  };
+  await message(pick);
+  expect(f.ui.queryByText('Review terminal output')).toBeNull();
+  tap('Share with chat');
+  await message(pick);
+  expect(f.ui.queryByText('secret')).toBeNull();
+  expect(f.ui.getByText('masked price')).toBeTruthy();
+  tap('Add to draft');
+  await f.ui.findByText('Terminal excerpt');
+  await waitFor(() => expect(f.ui.queryByText('Connecting…')).toBeNull());
+  fireEvent.changeText(f.ui.getByLabelText('Message Radhouse'), 'Explain');
+  f.client.send.mockRejectedValueOnce(new SessionError('unavailable'));
+  tap('Send message');
+  await f.ui.findByText('Retry same message');
+  expect(f.ui.queryByText('Remove excerpt')).toBeNull();
+  tap('Retry same message');
+  await f.ui.findByText('Send message');
+  expect(f.client.send).toHaveBeenCalledWith(
+    turn.request_id,
+    'Explain',
+    null,
+    expect.objectContaining({ text: 'masked price' }),
+  );
+  expect(f.client.send.mock.calls[0]).toEqual(f.client.send.mock.calls[1]);
+  expect(f.ui.queryByText('Terminal excerpt')).toBeNull();
 });

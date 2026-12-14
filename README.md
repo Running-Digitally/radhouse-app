@@ -52,8 +52,10 @@ may remain active until revoked or expired.
   control above the message field and choose **Refresh models**. Inference
   runs through your server. No model weights are installed on the phone.
 - **Browser and Terminal** depend on the features enabled on the server.
-  Terminal opens the authenticated web terminal today.
-  [The proposed mobile terminal](docs/terminal.md) describes the next step.
+  Choose **Terminal → Open terminal** to start a shell on your agent’s
+  virtual machine. Use **Share with chat** to review selected text or
+  recent output before adding it to a draft.
+  [See terminal controls and session behavior](docs/terminal.md).
 - **Reply notifications** require separate client and server setup and your
   consent. You can use Chat without configuring notifications.
 
@@ -110,3 +112,8 @@ Keep signing keys and provider credentials outside the repository.
 - [Terminal design and evaluation](docs/terminal.md)
 - [Reporting a security issue](SECURITY.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+## License
+
+Radhouse for iOS and Android is licensed under the [Apache License 2.0](LICENSE).
+See [third-party notices](THIRD_PARTY_NOTICES.md) for included components.

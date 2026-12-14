@@ -59,6 +59,16 @@ async function fixture(initial?: string) {
         _access: string,
         local: string,
       ): Promise<HTTPResult> => {
+        if (url.endsWith('/chat/terminal/status'))
+          return response({
+            state: 'closed',
+            terminal_id: null,
+            generation: null,
+            attach_epoch: 0,
+            last_sequence: 0,
+            next_cursor: 0,
+            last_outcome: 'none',
+          });
         if (url.endsWith('/healthz'))
           return response({ status: 'ready', scope: 'web' });
         if (url.endsWith('/auth/session'))
@@ -128,10 +138,15 @@ test('direct workspace survives a fresh entry, uses its exact port for Terminal 
   expect(resumed.getByRole('header', { name: 'Moss' })).toBeTruthy();
   expect(resumed.getByText('one.example.test:8443')).toBeTruthy();
   tap('Terminal');
-  await waitFor(() =>
-    expect(resumed.UNSAFE_getByType('WebView' as never).props.source.uri).toBe(
-      one + '/terminal',
-    ),
+  await resumed.findByText('Open terminal');
+  expect(native.request).toHaveBeenCalledWith(
+    workspaceTab,
+    one + '/chat/terminal/status',
+    'POST',
+    '',
+    cookie,
+    account.csrf_token,
+    JSON.stringify({ tab_id: workspaceTab }),
   );
   await waitFor(() => expect(resumed.queryByText('Connecting…')).toBeNull());
   tap('Settings');

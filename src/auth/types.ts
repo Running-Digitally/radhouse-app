@@ -9,6 +9,7 @@ export class SessionError extends Error {
       | 'incompatible'
       | 'origin'
       | 'storage'
+      | 'excerpt'
       | 'expired'
       | 'cancelled'
       | 'unavailable'

@@ -45,6 +45,8 @@ class RadhouseHTTP(context: ReactApplicationContext) : ReactContextBaseJavaModul
   private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
     .cookieJar(CookieJar.NO_COOKIES).cache(null).callTimeout(70,TimeUnit.SECONDS)
     .readTimeout(65,TimeUnit.SECONDS).build()
+  // Do not transparently replay a write whose acknowledgement was lost.
+  private val terminalClient = client.newBuilder().retryOnConnectionFailure(false).build()
   @ReactMethod fun randomBytes(promise: Promise) {
     val bytes = ByteArray(32)
     try { SecureRandom().nextBytes(bytes); promise.resolve(Base64.encodeToString(bytes,Base64.NO_WRAP)) }
@@ -77,7 +79,8 @@ class RadhouseHTTP(context: ReactApplicationContext) : ReactContextBaseJavaModul
       if (csrf.isNotEmpty()) request.header("x-radhouse-csrf",csrf)
     }
     if (method != "GET") request.method(method, body.toRequestBody("application/json".toMediaType()))
-    client.newCall(request.build()).enqueue(object: okhttp3.Callback {
+    val transport = if (url.encodedPath.startsWith("/chat/terminal/")) terminalClient else client
+    transport.newCall(request.build()).enqueue(object: okhttp3.Callback {
       override fun onFailure(call: Call, e: IOException) { promise.reject("network_failed","Could not complete secure request") }
       override fun onResponse(call: Call, response: Response) {
         response.use {

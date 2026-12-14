@@ -33,6 +33,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock your saved Radhouse sign-in and verify skill saves when you choose.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to the Radhouse server you choose on your local network.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

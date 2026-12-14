@@ -136,7 +136,8 @@ class RadhouseHTTP(context: ReactApplicationContext) : ReactContextBaseJavaModul
     }
     if (method != "GET") request.method(method, body.toRequestBody("application/json".toMediaType()))
     val singleAttempt = url.encodedPath.startsWith("/chat/terminal/") ||
-      url.encodedPath == "/auth/reauthenticate" || url.encodedPath == "/connections/skills"
+      url.encodedPath == "/auth/reauthenticate" || url.encodedPath.startsWith("/auth/skill-security") ||
+      url.encodedPath == "/connections/skills"
     val transport = if (singleAttempt) terminalClient else client
     transport.newCall(request.build()).enqueue(object: okhttp3.Callback {
       override fun onFailure(call: Call, e: IOException) { promise.reject("network_failed","Could not complete secure request") }

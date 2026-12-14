@@ -736,3 +736,92 @@ describe('owner-reviewed workspace skills', () => {
     ).rejects.toMatchObject({ kind: 'skill', admissionRejected: true });
   });
 });
+
+test('biometrics seal one server session and sign only a fresh skill challenge', async () => {
+  const { io, client, login } = fixture();
+  await login();
+  const raw = io.save.mock.calls[0][0];
+  let stored = raw;
+  let sealed = { session: '', seed: '' };
+  const vault = {
+    label: jest.fn(async () => 'Face ID'),
+    write: jest.fn(async (session: string, key: string) => {
+      sealed = { session, seed: key };
+    }),
+    read: jest.fn(async () => sealed),
+    clear: jest.fn(async () => undefined),
+  };
+  Object.assign(io, { vault });
+  io.load.mockImplementation(async () => stored);
+  io.save.mockImplementation(async value => {
+    stored = value;
+  });
+  expect(await client.biometricLabel()).toBe('Face ID');
+  io.request.mockResolvedValueOnce(response({ verify: false }));
+  expect(await client.skillPreference()).toBe(false);
+  io.request.mockResolvedValueOnce(response({ verify: true }));
+  expect(await client.skillPreference(true)).toBe(true);
+  io.request.mockResolvedValueOnce(
+    response({ error: 'reauthentication_required' }, 403),
+  );
+  await expect(client.skillPreference(false)).rejects.toMatchObject({
+    reason: 'reauthentication_required',
+  });
+  io.request.mockResolvedValueOnce(response({ enabled: true }));
+  await client.setBiometrics(true);
+  expect(stored).not.toContain(local);
+  expect(sealed.session).toBe(raw);
+  const next = new SessionClient(io as SessionIO, server);
+  await expect(next.restore()).rejects.toMatchObject({ kind: 'locked' });
+  expect(vault.read).not.toHaveBeenCalled();
+  expect((await next.restore(true))?.username).toBe(info.username);
+  await next.unlockSaved();
+  const challenge = 'c'.repeat(43);
+  io.request
+    .mockResolvedValueOnce(response({ challenge }))
+    .mockResolvedValueOnce(response({ verified: true }));
+  await next.verifySkillBiometrics();
+  const calls = io.request.mock.calls as unknown as string[][];
+  const { signature } = JSON.parse(calls[calls.length - 1][5]);
+  const data = decodeUTF8(
+    'radhouse-skill-v1\n' + server.origin + '\n' + challenge,
+  );
+  expect(
+    nacl.sign.detached.verify(
+      data,
+      decodeBase64(signature),
+      nacl.sign.keyPair.fromSeed(seed).publicKey,
+    ),
+  ).toBe(true);
+  io.request.mockResolvedValueOnce(response({ challenge: 'bad' }));
+  await expect(next.verifySkillBiometrics()).rejects.toMatchObject({
+    kind: 'invalid',
+  });
+  sealed.session = JSON.stringify({ ...JSON.parse(raw), binding: 'foreign' });
+  await expect(next.unlockSaved()).rejects.toMatchObject({ kind: 'locked' });
+  sealed.session = raw;
+  io.request.mockResolvedValueOnce(response({ enabled: false }));
+  await next.setBiometrics(false);
+  expect(stored).toBe(raw);
+  expect(vault.clear).toHaveBeenCalled();
+  expect(next.biometricsEnabled).toBe(false);
+});
+
+test('cancellation and failed storage never complete biometric enrollment', async () => {
+  const { io, client, login } = fixture();
+  await login();
+  const raw = io.save.mock.calls[0][0];
+  io.load.mockResolvedValue(raw);
+  const vault = {
+    write: jest.fn(async () => {
+      throw new Error('cancelled');
+    }),
+    clear: jest.fn(),
+  };
+  Object.assign(io, { vault });
+  io.request.mockResolvedValueOnce(response({ enabled: true }));
+  await expect(client.setBiometrics(true)).rejects.toThrow('cancelled');
+  expect(client.biometricsEnabled).toBe(false);
+  expect(vault.clear).toHaveBeenCalled();
+  expect(io.save).toHaveBeenCalledTimes(1);
+});

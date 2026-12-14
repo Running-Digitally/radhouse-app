@@ -1,5 +1,6 @@
 import { Linking, NativeModules, NativeEventEmitter } from 'react-native';
 import * as Keychain from 'react-native-keychain';
+import { biometricVault, clearProtected } from './biometrics';
 import { SessionClient } from './client';
 import { SessionError, SessionIO } from './types';
 import { parseServer, Server } from './server';
@@ -55,6 +56,7 @@ export async function savedServer() {
 export async function forgetServer() {
   await native().clearCookies(true);
   await clear(service);
+  await clearProtected();
   await clear(preference);
   await clear(profile);
 }
@@ -89,6 +91,7 @@ export async function nativeSessionIO(server: Server): Promise<SessionIO> {
   const workspaceTab: string = await native().activate(server.origin);
   return {
     workspaceTab,
+    vault: biometricVault(binding),
     request: (...args) => native().request(workspaceTab, ...args),
     streamReply: (id, credentials, events) => {
       const transport = native();
@@ -148,7 +151,13 @@ export async function nativeSessionIO(server: Server): Promise<SessionIO> {
     },
     load: () => load(service),
     save: value => save(service, 'radhouse-session', value),
-    clear: () => clear(service),
+    clear: async () => {
+      try {
+        await clear(service);
+      } finally {
+        await clearProtected();
+      }
+    },
     now: Date.now,
     pause: () => new Promise(resolve => setTimeout(resolve, 1500)),
   };

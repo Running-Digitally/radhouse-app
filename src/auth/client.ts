@@ -15,7 +15,8 @@ import {
   type Skill,
 } from '../chat/skillProtocol';
 import type { Selection } from '../chat/inference';
-import { decodeBase64, encodeBase64 } from 'tweetnacl-util';
+import { lockedSession } from './biometrics';
+import { decodeBase64, encodeBase64, decodeUTF8 } from 'tweetnacl-util';
 import { decryptTransfer, object, tokenExpiry } from './transfer';
 import {
   Credentials,
@@ -73,6 +74,14 @@ function checkHTTPStatus(
     throw new SessionError('expired');
   }
   const code = errorCode(result);
+  if (
+    path.startsWith('/auth/skill-security') &&
+    result.status === 403 &&
+    code === 'reauthentication_required'
+  )
+    throw new SkillError('reauthentication_required');
+  if (path.startsWith('/auth/skill-security') && result.status === 409)
+    throw new SessionError('locked');
   if (
     path === '/connections/skills' &&
     method === 'POST' &&
@@ -194,7 +203,28 @@ export class SessionClient {
     this.writes = this.writes.catch(() => undefined).then(action);
     return this.writes;
   }
+  private protectedSession = false;
+  private prompting = false;
+  get biometricsEnabled() {
+    return this.protectedSession;
+  }
+  get biometricPrompt() {
+    return this.prompting;
+  }
+  async biometricLabel() {
+    return (await this.io.vault?.label()) ?? null;
+  }
+  private async withPrompt<T>(action: () => Promise<T>) {
+    if (this.prompting) throw new SessionError('locked');
+    this.prompting = true;
+    try {
+      return await action();
+    } finally {
+      this.prompting = false;
+    }
+  }
   async logout(): Promise<void> {
+    this.protectedSession = false;
     const credentials = this.credentials;
     const csrf = this.csrf;
     this.epoch++;
@@ -295,12 +325,20 @@ export class SessionClient {
       features: features as Record<string, boolean>,
     };
   }
-  async restore(): Promise<SessionInfo | null> {
+  async restore(unlock = false): Promise<SessionInfo | null> {
     const epoch = ++this.epoch;
     // Wait for an earlier logout/save before reading secure storage.
     await this.writes.catch(() => undefined);
-    const raw = await this.io.load();
+    let raw = await this.io.load();
     this.current(epoch);
+    this.protectedSession = raw === lockedSession;
+    if (this.protectedSession) {
+      const vault = this.io.vault;
+      if (!unlock || !vault) throw new SessionError('locked');
+      raw = (await this.withPrompt(() => vault.read('Unlock Radhouse')))
+        .session;
+      this.current(epoch);
+    }
     if (!raw) {
       return null;
     }
@@ -489,6 +527,126 @@ export class SessionClient {
       throw new SessionError('expired');
     }
     return (await this.json(path, this.credentials)).data;
+  }
+  private async security(suffix: string, body: object = {}) {
+    if (!this.credentials.local || !this.csrf)
+      throw new SessionError('expired');
+    return (
+      await this.json(
+        '/auth/skill-security' + suffix,
+        this.credentials,
+        'POST',
+        body,
+      )
+    ).data;
+  }
+  async skillPreference(verify?: boolean) {
+    const data = await this.security(
+      '',
+      verify === undefined ? {} : { verify },
+    );
+    if (
+      typeof data.verify !== 'boolean' ||
+      (verify !== undefined && data.verify !== verify)
+    )
+      throw new SessionError('invalid');
+    return data.verify;
+  }
+  private matches(raw: string) {
+    const saved = object(JSON.parse(raw));
+    return (
+      saved.binding === JSON.stringify(this.server) &&
+      saved.local === this.credentials.local &&
+      saved.access === this.credentials.access &&
+      Boolean(saved.local)
+    );
+  }
+  async setBiometrics(enabled: boolean) {
+    const epoch = this.epoch,
+      vault = this.io.vault;
+    if (
+      !vault ||
+      !this.credentials.local ||
+      !this.csrf ||
+      enabled === this.protectedSession
+    )
+      throw new SessionError('locked');
+    await this.persist(async () => {
+      this.current(epoch);
+      if (!enabled) {
+        const { session } = await this.withPrompt(() =>
+          vault.read('Turn off biometric unlock'),
+        );
+        this.current(epoch);
+        if (!this.matches(session)) throw new SessionError('locked');
+        await this.security('/device', { public_key: '' });
+        this.current(epoch);
+        await this.io.save(session);
+        this.protectedSession = false;
+        await vault.clear();
+        return;
+      }
+      const raw = await this.io.load();
+      this.current(epoch);
+      if (!raw || !this.matches(raw)) throw new SessionError('locked');
+      const seed = decodeBase64(await this.io.randomBytes());
+      this.current(epoch);
+      if (seed.length !== 32) throw new SessionError('invalid');
+      const keys = nacl.sign.keyPair.fromSeed(seed);
+      keys.secretKey.fill(0);
+      try {
+        const receipt = await this.security('/device', {
+          public_key: encodeBase64(keys.publicKey),
+        });
+        if (receipt.enabled !== true) throw new SessionError('invalid');
+        this.current(epoch);
+        await this.withPrompt(() => vault.write(raw, encodeBase64(seed)));
+        this.current(epoch);
+        await this.io.save(lockedSession);
+        this.current(epoch);
+        this.protectedSession = true;
+      } catch (reason) {
+        await vault.clear();
+        throw reason;
+      } finally {
+        seed.fill(0);
+      }
+    });
+    this.current(epoch);
+  }
+  async unlockSaved() {
+    const epoch = this.epoch,
+      vault = this.io.vault;
+    if (!vault || !this.protectedSession) throw new SessionError('locked');
+    const saved = await this.withPrompt(() => vault.read('Unlock Radhouse'));
+    this.current(epoch);
+    if (!this.matches(saved.session)) throw new SessionError('locked');
+  }
+  async verifySkillBiometrics() {
+    const epoch = this.epoch,
+      vault = this.io.vault;
+    if (!vault || !this.protectedSession) throw new SessionError('locked');
+    const { challenge } = await this.security('/challenge');
+    if (typeof challenge !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(challenge))
+      throw new SessionError('invalid');
+    const saved = await this.withPrompt(() => vault.read('Confirm skill save'));
+    this.current(epoch);
+    if (!this.matches(saved.session)) throw new SessionError('locked');
+    const seed = decodeBase64(saved.seed);
+    const keys = nacl.sign.keyPair.fromSeed(seed);
+    seed.fill(0);
+    try {
+      const payload = decodeUTF8(
+        'radhouse-skill-v1\n' + this.server.origin + '\n' + challenge,
+      );
+      const signature = encodeBase64(
+        nacl.sign.detached(payload, keys.secretKey),
+      );
+      const data = await this.security('/verify', { signature });
+      if (data.verified !== true) throw new SessionError('locked');
+    } finally {
+      keys.secretKey.fill(0);
+    }
   }
   async skills() {
     if (!this.credentials.local) throw new SessionError('expired');

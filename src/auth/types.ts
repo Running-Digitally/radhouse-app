@@ -9,6 +9,7 @@ export class SessionError extends Error {
       | 'incompatible'
       | 'origin'
       | 'storage'
+      | 'locked'
       | 'excerpt'
       | 'skill'
       | 'expired'
@@ -40,6 +41,7 @@ export type ReplyEvents = {
   end: (status: number) => void;
 };
 export interface SessionIO {
+  vault?: ReturnType<typeof import('./biometrics').biometricVault>;
   streamReply?(
     requestId: string,
     credentials: Credentials,

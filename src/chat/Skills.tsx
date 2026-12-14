@@ -105,7 +105,7 @@ export function Skills({
     setNotice('');
     change({ ...edit, draft: { ...edit.draft, [key]: value } });
   }
-  async function save() {
+  async function save(biometric = false) {
     if (!edit || lock.current) return;
     lock.current = true;
     setSaving(true);
@@ -115,7 +115,8 @@ export function Skills({
       if (confirm) {
         setPassword('');
         setCode('');
-        await client.confirmSkillOwner(username, password, code);
+        if (biometric) await client.verifySkillBiometrics();
+        else await client.confirmSkillOwner(username, password, code);
         if (!mounted.current) return;
       }
       const name = await client.saveSkill(item);
@@ -131,6 +132,12 @@ export function Skills({
         error.reason === 'reauthentication_required'
       ) {
         show({ ...edit, confirm: true });
+        return;
+      }
+      if (biometric && error instanceof SessionError) {
+        setNotice(
+          'Couldn’t verify this device. Try again or use your password.',
+        );
         return;
       }
       if (error instanceof SessionError && error.kind === 'credentials') {
@@ -337,6 +344,13 @@ export function Skills({
                   Confirm your Radhouse sign-in to save {edit.draft.name.trim()}
                   .
                 </Text>
+                {client.biometricsEnabled && (
+                  <Action
+                    title="Verify with biometrics and save"
+                    disabled={saving}
+                    onPress={() => save(true)}
+                  />
+                )}
                 <TextInput
                   accessibilityLabel="Owner password"
                   placeholder="Owner password"
@@ -386,7 +400,7 @@ export function Skills({
                       !edit.draft.description.trim() ||
                       !edit.draft.instructions.trim())
                 }
-                onPress={save}
+                onPress={() => save()}
               />
             </View>
           )}

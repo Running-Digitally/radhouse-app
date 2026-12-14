@@ -33,7 +33,12 @@ Only enter an address you trust. The app saves one verified address and Access
 configuration in secure storage. It saves the session separately and never
 persists the password or authenticator code.
 
-- **Sign out** keeps the saved address.
+- **Settings → Sign-in and skills** offers Face ID, Touch ID or Android
+  biometrics on supported phones with an enrolled biometric and an updated
+  server. Turn this on to protect the saved session on launch and after ten
+  minutes away. An expired or revoked session requires signing in again.
+  Password sign-in is still available if your device can’t unlock.
+- **Sign out** keeps the saved address and clears biometric unlock.
 - **Change server** signs out and discards unsent drafts after confirmation.
   The previous address stays saved until its replacement passes verification.
 - **Remove saved server** clears the connection on this phone. Server data
@@ -53,8 +58,13 @@ may remain active until revoked or expired.
 - **Skills** appear beside the model picker when your workspace permits
   skill creation. Ask for a reusable skill and choose **Review skill** on
   the finished answer, or open **Skills → New skill** to write one.
-  Review the instructions and choose **Save skill**. Confirm your Radhouse
-  identity if asked. Wait for **Skill saved** before using it. Skills are
+  Review the instructions and choose **Save skill**. On current servers,
+  an active owner can save after review by default. To add a check, open
+  **Settings → Sign-in and skills → Require verification after 10 minutes**.
+  This setting applies on web and mobile. A confirming phone signs a one-time
+  challenge with a key protected alongside its session. The signature is valid
+  only for skill confirmation. Older servers can still request password and
+  code confirmation. Wait for **Skill saved** before using it. Skills are
   single Markdown documents up to 24 KB, shared with the web workspace.
   Choose **Use in chat** or pick a saved skill from **Skills**. Add your
   task and press **Send message**. The app sends the same `/skill name`

@@ -9,6 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { SignInSettings } from './SignInSettings';
 import { SessionClient } from '../auth/client';
 import { SessionError, SessionInfo } from '../auth/types';
 import {
@@ -100,6 +101,8 @@ function failure(error: unknown): string {
         return 'Your sign-in expired. Reconnect to continue your conversation.';
       case 'connection':
         return 'Couldn’t reach this server securely. Check the address, your Wi-Fi or VPN, and the server’s HTTPS certificate.';
+      case 'locked':
+        return 'Your saved sign-in is locked. Try biometrics again or sign in with your password.';
       case 'storage':
         return 'Couldn’t update secure storage. Unlock your phone and retry.';
     }
@@ -207,6 +210,9 @@ export function Connected({
   const [commitmentsOpen, setCommitmentsOpen] = useState(false);
   const [commitmentFocus, setCommitmentFocus] = useState<string | null>(null);
   const [active, setActive] = useState(AppState.currentState === 'active');
+  const [locked, setLocked] = useState(false);
+  const backgrounded = useRef<number | undefined>(undefined);
+  const [unlockLabel, setUnlockLabel] = useState('biometrics');
   const busyRef = useRef(false);
   const pollingRef = useRef(false);
   const refreshVersion = useRef(0);
@@ -326,8 +332,20 @@ export function Connected({
     [client, expireSession],
   );
   const restore = useCallback(
-    async (epoch: number) => {
-      const session = await client.restore();
+    async (epoch: number, unlock = false) => {
+      let session;
+      try {
+        session = await client.restore(unlock);
+      } catch (reason) {
+        if (reason instanceof SessionError && reason.kind === 'locked') {
+          const label = await client.biometricLabel();
+          if (epoch !== generation.current) return;
+          setUnlockLabel(label ?? 'biometrics');
+          setLocked(true);
+          if (!unlock) return;
+        }
+        throw reason;
+      }
       if (epoch !== generation.current) {
         return;
       }
@@ -336,6 +354,7 @@ export function Connected({
         if (epoch !== generation.current) return;
         setRemembered(true);
       }
+      setLocked(false);
       setInfo(session);
       setStep(
         session ? 'workspace' : client.server.access ? 'access' : 'local',
@@ -351,7 +370,15 @@ export function Connected({
     const epoch = generation.current;
     run(() => restore(epoch));
     const listener = AppState.addEventListener('change', state => {
+      if (state === 'inactive' && client.biometricPrompt) return;
       const foreground = state === 'active';
+      if (state === 'background') backgrounded.current = Date.now();
+      if (foreground && backgrounded.current !== undefined) {
+        const elapsed = Date.now() - backgrounded.current;
+        if (client.biometricsEnabled && (elapsed >= 600000 || elapsed < 0))
+          setLocked(true);
+        backgrounded.current = undefined;
+      }
       activeRef.current = foreground;
       setActive(foreground);
       if (!foreground) {
@@ -362,7 +389,7 @@ export function Connected({
       invalidate();
       listener.remove();
     };
-  }, [run, restore, invalidate]);
+  }, [client, run, restore, invalidate]);
 
   useEffect(() => {
     if (step !== 'workspace' || !info?.username || !notifications) {
@@ -598,7 +625,7 @@ export function Connected({
     }
   }, [client, destination, info?.username, refresh]);
   useEffect(() => {
-    if (step !== 'workspace' || !active) {
+    if (step !== 'workspace' || !active || locked) {
       return;
     }
     run(revalidate);
@@ -608,13 +635,14 @@ export function Connected({
       }
     }, 5000);
     return () => clearInterval(timer);
-  }, [step, active, destination, run, refresh, revalidate]);
+  }, [step, active, locked, destination, run, refresh, revalidate]);
 
   async function signOut(action?: ExitAction) {
     if (signingOut.current) {
       return;
     }
     signingOut.current = true;
+    setLocked(false);
     generation.current++;
     busyRef.current = true;
     pollingRef.current = false;
@@ -788,6 +816,50 @@ export function Connected({
     if (epoch === generation.current && version === refreshVersion.current) {
       receiveLatest(result);
     }
+  }
+  if (locked && active) {
+    return (
+      <View style={styles.page}>
+        <Text style={styles.title}>Unlock Radhouse</Text>
+        <Text style={styles.body}>{origin}</Text>
+        {!!error && (
+          <Text accessibilityRole="alert" style={styles.body}>
+            {error}
+          </Text>
+        )}
+        <Action
+          title={'Unlock with ' + unlockLabel}
+          disabled={busy}
+          onPress={() =>
+            run(async () => {
+              const epoch = generation.current;
+              if (step !== 'workspace') return restore(epoch, true);
+              await client.unlockSaved();
+              if (epoch === generation.current) {
+                setVerified(false);
+                setLocked(false);
+              }
+            })
+          }
+        />
+        <Action
+          title="Sign in again"
+          secondary
+          disabled={busy}
+          onPress={() =>
+            Alert.alert(
+              'Clear saved sign-in?',
+              'This turns off biometric unlock and clears drafts on this phone.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Sign in again', onPress: () => signOut() },
+              ],
+            )
+          }
+        />
+        {serverActions()}
+      </View>
+    );
   }
   if (step === 'workspace' && active && !verified) {
     return (
@@ -1139,6 +1211,13 @@ export function Connected({
             </Text>
             <Text style={styles.body}>Signed in as {info?.username}</Text>
           </View>
+          {info?.features.skill_security && (
+            <SignInSettings
+              client={client}
+              username={info.username}
+              expired={expireSession}
+            />
+          )}
           <Action
             title="Responsibilities"
             secondary

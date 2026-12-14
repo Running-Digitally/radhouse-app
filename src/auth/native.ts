@@ -1,4 +1,4 @@
-import { Linking, NativeModules } from 'react-native';
+import { Linking, NativeModules, NativeEventEmitter } from 'react-native';
 import * as Keychain from 'react-native-keychain';
 import { SessionClient } from './client';
 import { SessionError, SessionIO } from './types';
@@ -8,7 +8,18 @@ const prefix = 'com.runningdigitally.radhouse.';
 const profile = prefix + 'server';
 const service = prefix + 'session';
 const preference = prefix + 'push-preference';
+let subscriptionId = 0;
 interface Transport {
+  addListener(eventName: string): void;
+  removeListeners(count: number): void;
+  startReplyStream(
+    tab: string,
+    request: string,
+    listener: string,
+    access: string,
+    local: string,
+  ): Promise<number>;
+  stopReplyStream(listener: string): void;
   activate(origin: string): Promise<string>;
   request(
     tab: string,
@@ -79,6 +90,48 @@ export async function nativeSessionIO(server: Server): Promise<SessionIO> {
   return {
     workspaceTab,
     request: (...args) => native().request(workspaceTab, ...args),
+    streamReply: (id, credentials, events) => {
+      const transport = native();
+      const listener = workspaceTab + ':' + ++subscriptionId;
+      let current = true;
+      const subscription = new NativeEventEmitter(transport).addListener(
+        'RadhouseReply',
+        event => {
+          if (
+            current &&
+            event?.listener === listener &&
+            typeof event.bytes === 'string'
+          )
+            events.bytes(event.bytes);
+        },
+      );
+      function detach() {
+        if (!current) return;
+        current = false;
+        subscription.remove();
+        transport.stopReplyStream(listener);
+      }
+      function finish(status: number) {
+        if (!current) return;
+        detach();
+        events.end(status);
+      }
+      try {
+        transport
+          .startReplyStream(
+            workspaceTab,
+            id,
+            listener,
+            credentials.access,
+            credentials.local,
+          )
+          .then(finish, () => finish(0));
+      } catch {
+        detach();
+        throw new SessionError('unavailable');
+      }
+      return detach;
+    },
     randomBytes: () => native().randomBytes(),
     syncCookies: (...args) => native().syncCookies(workspaceTab, ...args),
     clearCookies: () => native().clearCookies(false),

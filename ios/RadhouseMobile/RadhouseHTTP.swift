@@ -21,8 +21,44 @@ private struct Workspace {
 }
 
 @objc(RadhouseHTTP)
-class RadhouseHTTP: NSObject {
-  @objc static func requiresMainQueueSetup() -> Bool { false }
+class RadhouseHTTP: RCTEventEmitter {
+  override static func requiresMainQueueSetup() -> Bool { false }
+  override func supportedEvents() -> [String]! { ["RadhouseReply"] }
+  private var stream: (id: String, task: URLSessionDataTask)?
+  private func disconnect() {
+    stream?.task.cancel()
+    stream = nil
+  }
+
+  @objc(stopReplyStream:)
+  func stopReplyStream(_ id: String) {
+    if stream?.id == id { disconnect() }
+  }
+
+  @objc(startReplyStream:requestId:listener:access:local:resolver:rejecter:)
+  func startReplyStream(_ tab: String, requestId: String, listener: String,
+                        access: String, local: String, resolve: @escaping RCTPromiseResolveBlock,
+                        reject: @escaping RCTPromiseRejectBlock) {
+    guard let app = workspace, app.tab == tab, UUID(uuidString: requestId) != nil,
+          let url = URL(string: app.origin + "/chat/messages/" + requestId + "/events"),
+          url.host == app.host, !local.isEmpty, local.utf8.count <= 200, access.utf8.count <= 16384,
+          ![local, access].contains(where: { $0.contains("\r") || $0.contains("\n") || $0.contains(";") }) else {
+      reject("denied", "Invalid reply session", nil); return
+    }
+    disconnect()
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 65)
+    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+    request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+    request.setValue(app.origin, forHTTPHeaderField: "Origin")
+    request.setValue(tab, forHTTPHeaderField: "X-Radhouse-Browser-Tab")
+    request.setValue("radhouse_session=\(local)", forHTTPHeaderField: "Cookie")
+    if !access.isEmpty { request.setValue(access, forHTTPHeaderField: "cf-access-token") }
+    let job = NetworkJob(loginHost: nil, resolve: resolve, reject: reject)
+    job.streamBytes = { [weak self] bytes in
+      self?.sendEvent(withName: "RadhouseReply", body: ["listener": listener, "bytes": bytes.base64EncodedString()])
+    }
+    stream = (listener, job.start(request))
+  }
   private var workspace: Workspace?
 
   @objc(activate:resolver:rejecter:)
@@ -30,6 +66,7 @@ class RadhouseHTTP: NSObject {
     guard let next = Workspace(origin) else {
       reject("denied", "Invalid HTTPS origin", nil); return
     }
+    disconnect()
     workspace = next
     resolve(next.tab)
   }
@@ -130,6 +167,7 @@ class RadhouseHTTP: NSObject {
 
   @objc(clearCookies:resolver:rejecter:)
   func clearCookies(_ releaseBinding: Bool, resolve: @escaping RCTPromiseResolveBlock, reject: RCTPromiseRejectBlock) {
+    disconnect()
     if releaseBinding { workspace = nil }
     DispatchQueue.main.async {
       // Older builds mirrored viewer cookies to the shared app cookie jar.
@@ -154,13 +192,18 @@ private final class NetworkJob: NSObject, URLSessionDataDelegate {
     self.loginHost = loginHost
     self.resolve = resolve; self.reject = reject
   }
-  func start(_ request: URLRequest) {
+  var streamBytes: ((Data) -> Void)?
+  private var received = 0
+  @discardableResult
+  func start(_ request: URLRequest) -> URLSessionDataTask {
     let config = URLSessionConfiguration.ephemeral
     config.urlCredentialStorage = nil; config.httpCookieStorage = nil; config.httpShouldSetCookies = false; config.urlCache = nil
-    config.timeoutIntervalForRequest = 65; config.timeoutIntervalForResource = 70
+    config.timeoutIntervalForRequest = 65; config.timeoutIntervalForResource = streamBytes == nil ? 70 : 600
     let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
     let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-    session.dataTask(with: request).resume() // Session retains this delegate until invalidation.
+    let task = session.dataTask(with: request)
+    task.resume()
+    return task
   }
   func urlSession(_ session: URLSession, task: URLSessionTask,
                   willPerformHTTPRedirection response: HTTPURLResponse,
@@ -168,11 +211,23 @@ private final class NetworkJob: NSObject, URLSessionDataDelegate {
     completionHandler(nil)
   }
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+    if let deliver = streamBytes {
+      guard let response = dataTask.response as? HTTPURLResponse,
+            response.statusCode == 200, response.mimeType?.lowercased() == "text/event-stream",
+            received + chunk.count <= 8_388_608 else { dataTask.cancel(); return }
+      received += chunk.count
+      deliver(chunk)
+      return
+    }
     guard data.count + chunk.count <= 4194304 else { tooLarge = true; dataTask.cancel(); return }
     data.append(chunk)
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     defer { session.finishTasksAndInvalidate() }
+    if streamBytes != nil {
+      resolve((task.response as? HTTPURLResponse)?.statusCode ?? 0)
+      return
+    }
     guard error == nil, !tooLarge, let response = task.response as? HTTPURLResponse,
           let body = String(data: data, encoding: .utf8) else {
       reject("network_failed", "Could not complete secure request", nil); return

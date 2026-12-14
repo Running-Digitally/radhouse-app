@@ -34,7 +34,16 @@ export interface Credentials {
   access: string;
   local: string;
 }
+export type ReplyEvents = {
+  bytes: (chunk: string) => void;
+  end: (status: number) => void;
+};
 export interface SessionIO {
+  streamReply?(
+    requestId: string,
+    credentials: Credentials,
+    events: ReplyEvents,
+  ): () => void;
   readonly workspaceTab: string;
   remember(): Promise<unknown>;
   request(

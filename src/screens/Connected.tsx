@@ -28,6 +28,7 @@ import {
 import { Action } from '../components/Action';
 import { Commitments } from '../components/Commitments';
 import { colors, styles } from '../theme';
+import { useLiveReply } from '../chat/useLiveReply';
 import { Conversation } from '../chat/Conversation';
 import { ModelPicker } from '../chat/ModelPicker';
 import {
@@ -489,6 +490,24 @@ export function Connected({
       );
     }
   }, [client, destination, notificationRequest, receiveLatest]);
+  const streamingId =
+    step === 'workspace' &&
+    active &&
+    verified &&
+    destination === 'Chat' &&
+    !commitmentsOpen &&
+    info?.features.reply_streaming
+      ? turns.find(t => ['running', 'queued', 'stopping'].includes(t.status))
+          ?.request_id
+      : undefined;
+  const preview = useLiveReply(client, streamingId, expired => {
+    if (expired) {
+      setError(
+        'Your sign-in expired. Reconnect to continue your conversation.',
+      );
+      expireSession();
+    } else if (activeRef.current) run(refresh, true);
+  });
   const loadModels = useCallback(
     async (force = false) => {
       const epoch = generation.current,
@@ -994,6 +1013,7 @@ export function Connected({
           ]}
         >
           <Conversation
+            preview={preview}
             agent={agent}
             host={origin.slice('https://'.length)}
             turns={turns}

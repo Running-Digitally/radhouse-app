@@ -12,10 +12,12 @@ import { Action } from '../components/Action';
 import { colors, styles } from '../theme';
 import { LiveTurn, isWorking, turnStatus } from './transcript';
 import { Selection, selectionLabel } from './inference';
+import type { Preview } from './stream';
 import { Reply } from './Reply';
 
 export function Conversation({
   agent,
+  preview,
   host,
   turns,
   text,
@@ -38,6 +40,7 @@ export function Conversation({
   removeExcerpt,
 }: Readonly<{
   agent: string;
+  preview?: Preview;
   host: string;
   turns: readonly LiveTurn[];
   text: string;
@@ -224,14 +227,30 @@ export function Conversation({
             <View style={local.answer}>
               <View style={local.byline}>
                 <Text style={styles.eyebrow}>{agent || 'RADHOUSE'}</Text>
-                <Text style={styles.small}>{turnStatus(turn.status)}</Text>
+                {preview?.id !== turn.request_id && (
+                  <Text style={styles.small}>{turnStatus(turn.status)}</Text>
+                )}
               </View>
               {turn.inference && (
                 <Text style={styles.small}>
                   {selectionLabel(turn.inference)}
                 </Text>
               )}
-              {turn.output ? (
+              {preview?.id === turn.request_id && isWorking(turn) && !query ? (
+                <View style={local.streaming}>
+                  <Text accessibilityLiveRegion="polite" style={local.activity}>
+                    {preview.activity}
+                  </Text>
+                  {!!preview.note && (
+                    <Text style={styles.subtitle}>{preview.note}</Text>
+                  )}
+                  {!!preview.text && (
+                    <Text testID="live-reply" style={styles.body}>
+                      {preview.text}
+                    </Text>
+                  )}
+                </View>
+              ) : turn.output ? (
                 <Reply text={turn.output} />
               ) : (
                 <Text style={styles.subtitle}>
@@ -346,6 +365,8 @@ export function Conversation({
   );
 }
 const local = StyleSheet.create({
+  streaming: { gap: 6 },
+  activity: { fontSize: 13, fontWeight: '600', color: colors.ink },
   toolbar: {
     paddingHorizontal: 16,
     paddingVertical: 10,

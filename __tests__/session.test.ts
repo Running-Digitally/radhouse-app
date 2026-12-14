@@ -587,3 +587,40 @@ test('terminal requests pin the server, CSRF credential and native tab, scrubbin
     f.client.send(id, 'explain', null, { ...context, text: 'x'.repeat(8193) }),
   ).rejects.toThrow('invalid');
 });
+
+test('stream subscription is authenticated and fenced on replacement and logout', async () => {
+  const f = fixture(),
+    id = workspaceTab;
+  const events = { bytes: jest.fn(), end: jest.fn() };
+  expect(() => f.client.streamReply(id, events)).toThrow('expired');
+  await f.login();
+  expect(() => f.client.streamReply('other/host', events)).toThrow('invalid');
+  expect(() => f.client.streamReply(id, events)).toThrow('unsupported');
+  const stop = jest.fn();
+  const streamReply = jest.fn(
+    (
+      _id: string,
+      _auth: unknown,
+      _events: Parameters<SessionClient['streamReply']>[1],
+    ) => stop,
+  );
+  Object.assign(f.io, { streamReply });
+  f.client.streamReply(id, events);
+  expect(streamReply).toHaveBeenCalledWith(
+    id,
+    { access, local },
+    expect.anything(),
+  );
+  const prior = streamReply.mock.calls[0][2];
+  prior.bytes('first');
+  f.client.streamReply(id, events);
+  prior.end(401);
+  prior.bytes('replaced');
+  const current = streamReply.mock.calls[1][2];
+  current.end(200);
+  await f.client.logout();
+  current.bytes('stale');
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(events.bytes.mock.calls).toEqual([['first']]);
+  expect(events.end.mock.calls).toEqual([[200]]);
+});

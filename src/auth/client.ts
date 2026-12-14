@@ -16,6 +16,7 @@ import {
   SessionError,
   SessionInfo,
   SessionIO,
+  ReplyEvents,
 } from './types';
 import type { PushRegistration } from '../notifications/nativePush';
 
@@ -111,6 +112,34 @@ export class SessionClient {
   private epoch = 0;
   private writes: Promise<unknown> = Promise.resolve();
   private verified = false;
+  private unsubscribe?: () => void;
+  streamReply(id: string, events: ReplyEvents) {
+    if (!this.credentials.local) throw new SessionError('expired');
+    if (
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)
+    )
+      throw new SessionError('invalid');
+    if (!this.io.streamReply) throw new SessionError('unsupported');
+    this.unsubscribe?.();
+    const epoch = this.epoch;
+    let current = true;
+    const stop = this.io.streamReply(id, this.credentials, {
+      bytes: value => {
+        if (current && epoch === this.epoch) events.bytes(value);
+      },
+      end: status => {
+        if (current && epoch === this.epoch) events.end(status);
+      },
+    });
+    const detach = () => {
+      if (!current) return;
+      current = false;
+      if (this.unsubscribe === detach) this.unsubscribe = undefined;
+      stop();
+    };
+    this.unsubscribe = detach;
+    return detach;
+  }
   constructor(private readonly io: SessionIO, readonly server: Server) {}
   get workspaceTab() {
     return this.io.workspaceTab;
@@ -146,6 +175,7 @@ export class SessionClient {
     const credentials = this.credentials;
     const csrf = this.csrf;
     this.epoch++;
+    this.unsubscribe?.();
     this.verified = false;
     this.credentials = { access: '', local: '' };
     this.csrf = '';

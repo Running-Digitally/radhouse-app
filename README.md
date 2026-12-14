@@ -46,7 +46,10 @@ may remain active until revoked or expired.
 ## What your workspace provides
 
 - **Chat** uses the conversation and model choices from the connected
-  workspace. You can return to your agent and load earlier messages.
+  workspace. On servers with reply streaming enabled, keep Chat open to
+  see your agent's progress and read the reply as it arrives. If the
+  connection drops, Chat checks for the saved reply automatically. You
+  can leave Chat without stopping the agent.
 - **Local models** appear when your Radhouse server supports them and you
   have connected a provider in the web workspace. In Chat, open the model
   control above the message field and choose **Refresh models**. Inference

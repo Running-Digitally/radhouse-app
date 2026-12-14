@@ -5,6 +5,7 @@ import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewFeature
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.ReactPackage
 import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.bridge.*
@@ -25,6 +26,59 @@ class RadhouseHTTP(context: ReactApplicationContext) : ReactContextBaseJavaModul
   override fun getName() = "RadhouseHTTP"
   @Volatile private var workspace: Workspace? = null
 
+  private var stream: Pair<String, Call>? = null
+  private fun disconnect() {
+    stream?.second?.cancel()
+    stream = null
+  }
+  @ReactMethod fun addListener(name: String) {}
+  @ReactMethod fun removeListeners(count: Int) {}
+  @ReactMethod fun stopReplyStream(listener: String) {
+    if (stream?.first == listener) disconnect()
+  }
+
+  @ReactMethod fun startReplyStream(tab: String, requestId: String, listener: String,
+      access: String, local: String, promise: Promise) {
+    val app = workspace
+    if (app == null || app.tab != tab || local.isEmpty() || !safe(access,16384) ||
+        !safe(local,200) || !Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}").matches(requestId)) {
+      promise.reject("denied","Invalid reply session"); return
+    }
+    disconnect()
+    val builder = Request.Builder().url(app.origin + "/chat/messages/" + requestId + "/events")
+      .header("Accept","text/event-stream").header("Cache-Control","no-cache")
+      .header("Origin",app.origin).header("X-Radhouse-Browser-Tab",tab)
+      .header("Cookie","radhouse_session=$local")
+    if (access.isNotEmpty()) builder.header("cf-access-token",access)
+    val call = streamClient.newCall(builder.build())
+    stream = listener to call
+    call.enqueue(object: okhttp3.Callback {
+      override fun onFailure(call: Call, e: IOException) { promise.resolve(0) }
+      override fun onResponse(call: Call, response: Response) {
+        response.use {
+          if (response.code == 200 && response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase() == "text/event-stream") {
+            try {
+              val body = response.body?.byteStream() ?: return promise.resolve(0)
+              val buffer = ByteArray(16384)
+              var total = 0
+              while (!call.isCanceled() && workspace === app) {
+                val size = body.read(buffer)
+                if (size < 0 || total + size > 8388608) break
+                total += size
+                val event = Arguments.createMap()
+                event.putString("listener",listener)
+                event.putString("bytes",Base64.encodeToString(buffer,0,size,Base64.NO_WRAP))
+                reactApplicationContext.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                  .emit("RadhouseReply",event)
+              }
+            } catch (_: IOException) { /* History remains authoritative. */ }
+          }
+          promise.resolve(response.code)
+        }
+      }
+    })
+  }
+
   @ReactMethod fun activate(origin: String, promise: Promise) {
     val url = origin.toHttpUrlOrNull()
     if (url == null || !url.isHttps || url.host == "login.cloudflareaccess.org" ||
@@ -33,6 +87,7 @@ class RadhouseHTTP(context: ReactApplicationContext) : ReactContextBaseJavaModul
       promise.reject("denied", "Invalid HTTPS origin"); return
     }
     val next = Workspace(origin, url)
+    disconnect()
     workspace = next
     promise.resolve(next.tab)
   }
@@ -46,6 +101,7 @@ class RadhouseHTTP(context: ReactApplicationContext) : ReactContextBaseJavaModul
     .cookieJar(CookieJar.NO_COOKIES).cache(null).callTimeout(70,TimeUnit.SECONDS)
     .readTimeout(65,TimeUnit.SECONDS).build()
   // Do not transparently replay a write whose acknowledgement was lost.
+  private val streamClient = client.newBuilder().retryOnConnectionFailure(false).callTimeout(10, TimeUnit.MINUTES).build()
   private val terminalClient = client.newBuilder().retryOnConnectionFailure(false).build()
   @ReactMethod fun randomBytes(promise: Promise) {
     val bytes = ByteArray(32)
@@ -128,6 +184,7 @@ class RadhouseHTTP(context: ReactApplicationContext) : ReactContextBaseJavaModul
     }
   }
   @ReactMethod fun clearCookies(releaseBinding: Boolean, promise: Promise) {
+    disconnect()
     if (releaseBinding) workspace = null
     UiThreadUtil.runOnUiThread {
       val storage = WebStorage.getInstance()
